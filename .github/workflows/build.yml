@@ -39,6 +39,18 @@ jobs:
             echo "Sin secreto IOS_KEYSTORE_B64: release con firma debug."
           fi
 
+      - name: Verificar keystore fijo (contraseñas + clave legible)
+        env:
+          IOS_KEYSTORE_B64: ${{ secrets.IOS_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$IOS_KEYSTORE_B64" ]; then
+            echo "$IOS_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ios-launcher-check.jks"
+            keytool -list -keystore "$RUNNER_TEMP/ios-launcher-check.jks" -storepass "$IOS_KEYSTORE_PASSWORD" -alias "$IOS_KEY_ALIAS" || exit 1
+            # Lee la clave privada (como hace AGP): falla si IOS_KEY_PASSWORD es incorrecta.
+            keytool -certreq -alias "$IOS_KEY_ALIAS" -keystore "$RUNNER_TEMP/ios-launcher-check.jks" -storepass "$IOS_KEYSTORE_PASSWORD" -keypass "$IOS_KEY_PASSWORD" -file /tmp/ios-certreq.csr || exit 1
+            echo "Keystore fijo verificado: clave legible."
+          fi
+
       - name: JDK 17 (Temurin)
         uses: actions/setup-java@v5
         with:
