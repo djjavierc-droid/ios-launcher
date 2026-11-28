@@ -1,0 +1,88 @@
+name: Build
+
+# Launcher Android estilo iOS (capa 2 del proyecto "iPhone 15 Pro Max
+# en POCO X6 Pro"). Mismo patrón que Colección (verde): JDK 17,
+# SDK 36, pruebas unitarias puras + assembleDebug + assembleRelease.
+# Sin puertos locales: Gradle corre solo en este runner.
+#
+# Firma FIJA: el keystore vive en GitHub Secrets (IOS_KEYSTORE_B64 +
+# IOS_KEYSTORE_PASSWORD + IOS_KEY_ALIAS + IOS_KEY_PASSWORD); cada
+# build sale con la MISMA clave (v1+v2) para que las actualizaciones
+# instalen encima. Sin secretos, el release usa la firma debug.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      IOS_KEYSTORE_PASSWORD: ${{ secrets.IOS_KEYSTORE_PASSWORD }}
+      IOS_KEY_ALIAS: ${{ secrets.IOS_KEY_ALIAS }}
+      IOS_KEY_PASSWORD: ${{ secrets.IOS_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Keystore fijo (desde secreto)
+        env:
+          IOS_KEYSTORE_B64: ${{ secrets.IOS_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$IOS_KEYSTORE_B64" ]; then
+            echo "$IOS_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ios-launcher.jks"
+            echo "IOS_KEYSTORE_FILE=$RUNNER_TEMP/ios-launcher.jks" >> "$GITHUB_ENV"
+            echo "Keystore fijo presente: firma release con clave fija."
+          else
+            echo "Sin secreto IOS_KEYSTORE_B64: release con firma debug."
+          fi
+
+      - name: JDK 17 (Temurin)
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK (API 36)
+        run: |
+          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+          /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Pruebas unitarias
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Compilar APK de depuración
+        run: |
+          ./gradlew assembleDebug --stacktrace
+          ls -lh app/build/outputs/apk/debug/
+
+      - name: Subir APK de depuración
+        uses: actions/upload-artifact@v5
+        with:
+          name: ios-launcher-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Compilar APK release
+        run: |
+          ./gradlew assembleRelease --stacktrace
+          ls -lh app/build/outputs/apk/release/
+
+      - name: Verificar APK release (firma + paquete + 0 fuentes empaquetadas)
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          BUILD_TOOLS=/usr/local/lib/android/sdk/build-tools/36.0.0
+          "$BUILD_TOOLS/apksigner" verify --verbose "$APK"
+          "$BUILD_TOOLS/aapt2" dump badging "$APK" | grep -E "package:|launchable-activity:"
+          echo "--- fuentes empaquetadas (debe estar vacio) ---"
+          unzip -l "$APK" | grep -iE "\.(ttf|otf)$" || echo "0 fuentes empaquetadas"
+
+      - name: Subir APK release
+        uses: actions/upload-artifact@v5
+        with:
+          name: ios-launcher-release
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
